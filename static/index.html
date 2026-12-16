@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Turkish Dub Studio</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand-mark" aria-hidden="true">D</div>
+      <div>
+        <p class="eyebrow">LOCAL VIDEO WORKFLOW</p>
+        <h1>Turkish Dub Studio</h1>
+      </div>
+      <div class="engine-pill" id="engine-pill"><span class="status-dot"></span><span id="engine-label">Checking engine…</span></div>
+    </header>
+
+    <section class="privacy-note">
+      <span class="privacy-icon" aria-hidden="true">▣</span>
+      <p><strong>Your video stays on this PC.</strong> Free translation and Natural Turkish speech send text to Microsoft online. Voice cloning runs locally.</p>
+    </section>
+
+    <section class="setup-card hidden" id="setup-card" aria-live="polite">
+      <div class="setup-copy">
+        <p class="eyebrow">ONE-TIME SETUP</p>
+        <h2 id="setup-title">Install the video engine</h2>
+        <p id="setup-message">The first download is about 2.7 GB. After setup, you can process videos from this page.</p>
+      </div>
+      <div class="setup-progress hidden" id="setup-progress-wrap">
+        <div class="progress-track"><span id="setup-progress"></span></div>
+        <p id="setup-progress-label">Preparing…</p>
+      </div>
+      <button class="button secondary" id="setup-button">Install engine</button>
+    </section>
+
+    <section class="workspace" id="workspace">
+      <form id="dub-form">
+        <section class="section-block">
+          <div class="section-heading">
+            <div class="step-number">01</div>
+            <div><h2>Choose your video</h2><p>English speech → Turkish dub</p></div>
+          </div>
+          <label class="dropzone" id="dropzone" for="video-file">
+            <input id="video-file" name="file" type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/x-msvideo,video/webm,video/x-m4v,.mp4,.mov,.mkv,.avi,.webm,.m4v,.mpeg,.mpg">
+            <span class="upload-icon" aria-hidden="true">↑</span>
+            <span class="drop-title" id="file-label">Drop a video here or <u>browse files</u></span>
+            <span class="drop-meta">MP4, MOV, MKV, AVI, WEBM · up to 8 GB</span>
+          </label>
+        </section>
+
+        <section class="section-block voice-section">
+          <div class="section-heading">
+            <div class="step-number">02</div>
+            <div><h2>Choose a voice style</h2><p>These are listening presets, not a measured similarity score.</p></div>
+          </div>
+          <div class="preset-grid" role="radiogroup" aria-label="Voice-match preset">
+            <label class="preset-card selected" data-preset-card="natural">
+              <input type="radio" name="voice_preset" value="natural" checked>
+              <span class="radio-mark"></span>
+              <span class="preset-name">Natural Turkish</span>
+              <span class="preset-detail">Clear Turkish pronunciation with a preset voice.</span>
+              <span class="preset-tag">BEST TURKISH</span>
+            </label>
+            <label class="preset-card" data-preset-card="balanced">
+              <input type="radio" name="voice_preset" value="balanced">
+              <span class="radio-mark"></span>
+              <span class="preset-name">Balanced</span>
+              <span class="preset-detail">Local cloning with up to 5 seconds of separated source speech per speaker.</span>
+              <span class="preset-tag">LOCAL CLONING</span>
+            </label>
+            <label class="preset-card" data-preset-card="closer">
+              <input type="radio" name="voice_preset" value="closer">
+              <span class="radio-mark"></span>
+              <span class="preset-name">Closer to original</span>
+              <span class="preset-detail">Local cloning with up to 10 seconds of separated source speech per speaker.</span>
+              <span class="preset-tag">MORE REFERENCE</span>
+            </label>
+          </div>
+          <p class="hint">A clear source voice helps cloning. Speakers with less than 3 seconds of usable audio use a Turkish preset voice. These presets do not produce a measured similarity score.</p>
+        </section>
+
+        <section class="section-block output-section">
+          <div class="section-heading compact-heading">
+            <div class="step-number">03</div>
+            <div><h2>Output</h2><p>Keep background audio when separation succeeds.</p></div>
+          </div>
+          <label class="check-row">
+            <input type="checkbox" name="include_subtitles" id="include-subtitles" checked>
+            <span class="custom-check" aria-hidden="true">✓</span>
+            <span><strong>Include Turkish subtitles</strong><small>Added as a toggleable track in the MP4 and saved as an SRT file.</small></span>
+          </label>
+        </section>
+
+        <div class="form-error hidden" id="form-error" role="alert"></div>
+        <button class="button primary start-button" type="submit" id="start-button" disabled>
+          <span>Make my Turkish video</span><span class="button-arrow" aria-hidden="true">→</span>
+        </button>
+        <p class="output-location">Finished videos are saved in <strong>Videos\TurkishDubs</strong>.</p>
+      </form>
+    </section>
+
+    <section class="job-card hidden" id="job-card" aria-live="polite">
+      <div class="job-header">
+        <div><p class="eyebrow">YOUR VIDEO</p><h2 id="job-title">Preparing your dub</h2></div>
+        <div class="job-header-actions"><button class="text-button hidden" id="new-job-button">Start another video</button><button class="text-button hidden" id="cancel-button">Cancel job</button></div>
+      </div>
+      <p class="job-message" id="job-message">Waiting for the local engine…</p>
+      <div class="progress-track job-progress"><span id="job-progress"></span></div>
+      <div class="stage-row" id="stage-row">
+        <span data-stage="transcribing">Transcribe</span><i></i>
+        <span data-stage="translating">Translate</span><i></i>
+        <span data-stage="synthesizing">Voice</span><i></i>
+        <span data-stage="rendering">Render</span>
+      </div>
+      <div class="warning-list hidden" id="warning-list"></div>
+      <div class="error-box hidden" id="job-error"></div>
+      <div class="result hidden" id="result-card">
+        <video id="result-video" controls playsinline></video>
+        <div class="result-actions">
+          <a class="button primary" id="download-video" download>Download MP4</a>
+          <a class="button secondary hidden" id="download-subtitles" download>Download SRT</a>
+        </div>
+      </div>
+    </section>
+
+    <footer><span>Runs on your PC</span><span class="footer-dot">·</span><span>Windows 11</span><span class="footer-dot">·</span><span>English → Turkish</span></footer>
+  </main>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
