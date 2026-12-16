@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import asyncio
 import json
 import os
@@ -36,7 +37,6 @@ ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mpeg", 
 PRESETS = {"natural", "balanced", "closer"}
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 engine = EngineManager(ROOT / "runtime")
 jobs: dict[str, dict[str, Any]] = {}
@@ -86,6 +86,10 @@ def _record_engine_line(job_id: str, line: str, stage: str, progress: int, messa
         lines.append(line)
         if len(lines) > 120:
             del lines[:-120]
+        if line.startswith("WARNING|"):
+            _add_warning(job_id, line[8:])
+        if not line.startswith("STUDIO|") and job["voice_preset"] == "natural":
+            return
         job.update(stage=stage, progress=progress, message=message, updated_at=utc_now())
 
 
@@ -124,38 +128,46 @@ def _run_job(job_id: str) -> None:
     input_path = Path(job["input_path"])
     work_dir = Path(job["work_dir"])
     out_dir = Path(job["out_dir"])
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     try:
-        cli_path = engine.cli_path
-        if not engine.installation_ready or not cli_path:
-            raise RuntimeError("The pyVideoTrans engine is not installed. Use Install engine on the home page, then retry.")
-
+        out_dir.mkdir(parents=True, exist_ok=True)
         voice_preset = job["voice_preset"]
         include_subtitles = job["include_subtitles"]
-        command = build_pipeline_command(
-            cli_path=cli_path,
-            input_path=input_path,
-            output_dir=out_dir,
-            voice_preset=voice_preset,
-            include_subtitles=include_subtitles,
-            cuda=engine.cuda_available,
-            python_executable=engine.python_executable,
-            cli_runner_path=engine.cli_runner_path,
-        )
+        if voice_preset == "natural":
+            command = [sys.executable, str(ROOT / "natural.py"), str(input_path), "--output-dir", str(out_dir)]
+            if job.get("review"):
+                command.append("--review")
+            cwd = ROOT
+            env = dict(os.environ, PYTHONIOENCODING="utf-8")
+            libs = engine.engine_dir / "_internal" / "torch" / "lib"
+            if libs.is_dir():
+                env["PATH"] = str(libs) + os.pathsep + env.get("PATH", "")
+        else:
+            if not cloning_ready():
+                raise RuntimeError("Cloning dependencies unavailable. Select Natural Turkish.")
+            command = build_pipeline_command(
+                cli_path=engine.cli_path, input_path=input_path, output_dir=out_dir,
+                voice_preset=voice_preset, include_subtitles=include_subtitles,
+                cuda=engine.cuda_available, python_executable=engine.python_executable,
+                cli_runner_path=engine.cli_runner_path,
+            )
+            env = engine.cli_environment(voice_preset)
+            cwd = engine.engine_root
         update_job(job_id, stage="starting", progress=3, message="Starting the local dubbing engine…")
         return_code, log_tail = run_pipeline(
             command,
-            cwd=engine.engine_root,
+            cwd=cwd,
             cancel_event=job["cancel_event"],
             on_line=lambda line, stage, percent, message: _record_engine_line(job_id, line, stage, percent, message),
-            env=engine.cli_environment(voice_preset),
+            env=env,
         )
         update_job(job_id, log_tail=log_tail)
         if job["cancel_event"].is_set():
             update_job(job_id, status="cancelled", stage="cancelled", progress=0, message="Job cancelled.")
             return
         if return_code != 0:
+            if voice_preset == "natural":
+                reason = next((line[6:] for line in reversed(log_tail) if line.startswith("ERROR|")), None)
+                raise RuntimeError(reason or f"Worker stopped ({return_code}). Check job logs and try DUB_DEVICE=cpu.")
             raise RuntimeError(_friendly_engine_error(log_tail, return_code))
         if voice_preset != "natural":
             log_text = "\n".join(log_tail).lower()
@@ -188,7 +200,7 @@ def _run_job(job_id: str) -> None:
         )
 
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        safe_stem = re.sub(r"[^A-Za-z0-9._ -]", "_", input_path.stem).strip(" .") or "video"
+        safe_stem = re.sub(r"[^A-Za-z0-9._ -]", "_", Path(job.get("original_name") or input_path.name).stem[:100]).strip(" .") or "video"
         destination = OUTPUT_DIR / f"{safe_stem}_tr.mp4"
         suffix = 2
         while destination.exists():
@@ -330,12 +342,20 @@ def index() -> str:
     return (STATIC / "index.html").read_text(encoding="utf-8")
 
 
+def cloning_ready():
+    internal = engine.engine_dir / "_internal"
+    return engine.installation_ready and all((internal / name / "__init__.py").is_file()
+                                             for name in ("faster_whisper", "chatterbox"))
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     return {
         "ok": True,
-        "engine_ready": engine.installation_ready,
-        "engine_version": engine.version,
+        "engine_ready": bool(shutil.which("ffmpeg") and shutil.which("ffprobe") and
+                             all(importlib.util.find_spec(m) for m in ("edge_tts", "faster_whisper", "sherpa_onnx", "requests", "numpy"))),
+        "cloning_ready": cloning_ready(),
+        "engine_version": "Natural Turkish",
         "cuda_available": engine.cuda_available,
         "ffmpeg_available": shutil.which("ffmpeg") is not None,
         "ffprobe_available": shutil.which("ffprobe") is not None,
@@ -365,10 +385,13 @@ async def create_job(
     file: UploadFile = File(...),
     voice_preset: str = Form("natural"),
     include_subtitles: bool = Form(True),
+    review: bool = Form(False),
 ) -> dict[str, Any]:
     global active_job_id
     if voice_preset not in PRESETS:
         raise HTTPException(status_code=422, detail="voice_preset must be natural, balanced, or closer.")
+    if voice_preset != "natural" and (review or not cloning_ready()):
+        raise HTTPException(409, "Cloning or review with this preset is unavailable. Select Natural Turkish.")
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=415, detail="Choose a supported video file: MP4, MOV, MKV, AVI, WEBM, M4V, MPEG, or MPG.")
@@ -420,6 +443,8 @@ async def create_job(
         "error": None,
         "created_at": utc_now(),
         "updated_at": utc_now(),
+        "original_name": file.filename,
+        "review": review,
         "input_path": str(input_path),
         "work_dir": str(work_dir),
         "out_dir": str(out_dir),
@@ -434,6 +459,34 @@ async def create_job(
         jobs[job_id] = job
     threading.Thread(target=_run_job, args=(job_id,), daemon=True, name=f"dub-{job_id[:8]}").start()
     return public_job(job)
+
+
+def review_folder(job_id: str) -> Path:
+    job = jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found.")
+    if job["stage"] != "review" or job["status"] != "processing" or job["cancel_event"].is_set():
+        raise HTTPException(409, "This job is not waiting for review.")
+    return Path(job["out_dir"])
+
+
+@app.get("/api/jobs/{job_id}/review")
+def review_lines(job_id: str):
+    with jobs_lock:
+        return json.loads((review_folder(job_id) / "transcript.json").read_text(encoding="utf-8"))
+
+
+@app.post("/api/jobs/{job_id}/resume")
+def resume(job_id: str, texts: list[str]):
+    with jobs_lock:
+        folder = review_folder(job_id)
+        if len(texts) != len(review_lines(job_id)) or any(not t.strip() or len(t) > 2000 for t in texts):
+            raise HTTPException(422, "Provide one Turkish translation per line (1–2000 characters).")
+        pending = folder / "approved.tmp"
+        pending.write_text(json.dumps([" ".join(t.split()) for t in texts]), encoding="utf-8")
+        pending.replace(folder / "approved.json")
+        update_job(job_id, stage="synthesizing", message="Preparing Turkish speech…")
+        return {"status": "processing"}
 
 
 @app.get("/api/jobs/{job_id}")

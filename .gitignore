@@ -6,3 +6,5 @@ runtime/
 data/
 logs/
 *.log
+.env
+.env.*

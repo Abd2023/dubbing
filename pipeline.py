@@ -733,7 +733,7 @@ def ensure_h264_aac(
     else:
         command.extend(["-c:a", "copy"])
     if needs_subtitle:
-        command.extend(["-map", "1:0", "-c:s", "mov_text"])
+        command.extend(["-map", "1:0", "-c:s", "mov_text", "-metadata:s:s:0", "language=tur"])
     command.extend(["-movflags", "+faststart", str(rendered)])
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=None, check=False)
@@ -885,6 +885,9 @@ def _terminate_process_tree(process: subprocess.Popen) -> None:
 
 
 def infer_progress(line: str) -> tuple[str, int, str]:
+    if line.startswith("STUDIO|"):
+        _, stage, percent, message = line.split("|", 3)
+        return stage, int(percent), message
     lowered = line.lower()
     if any(token in lowered for token in ("speech recognition", "transcription", "recognizing", "asr")):
         return "transcribing", 15, "Transcribing English and detecting speakers…"

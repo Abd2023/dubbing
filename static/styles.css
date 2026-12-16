@@ -114,3 +114,9 @@ footer { display: flex; justify-content: center; gap: 8px; margin-top: 22px; col
   .stage-row { font-size: 8px; }
   footer { flex-wrap: wrap; }
 }
+.preset-card:has(input:disabled) { opacity: .55; cursor: not-allowed; transform: none; }
+.check-row + .check-row { margin-top: 15px; }
+#review-lines { max-height: 46vh; overflow: auto; margin: 12px 0; }
+#review-lines label { display: block; font-size: 14px; margin: 12px 4px; }
+#review-lines textarea { display: block; width: 100%; padding: 10px; margin-top: 5px; font: inherit; border: 1px solid var(--line); border-radius: 8px; resize: vertical; }
+#review-error { color: #a32e20; }

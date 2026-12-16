@@ -5,8 +5,7 @@ const fileLabel = $('#file-label');
 const startButton = $('#start-button');
 const formError = $('#form-error');
 const setupCard = $('#setup-card');
-const setupButton = $('#setup-button');
-const setupProgressWrap = $('#setup-progress-wrap');
+let ready = false;
 const enginePill = $('#engine-pill');
 const engineLabel = $('#engine-label');
 const jobCard = $('#job-card');
@@ -14,7 +13,7 @@ const cancelButton = $('#cancel-button');
 const resultCard = $('#result-card');
 let currentJobId = null;
 let pollTimer = null;
-let setupTimer = null;
+const review = $('#review-form');
 
 function setError(message) {
   formError.textContent = message;
@@ -29,13 +28,15 @@ function formatBytes(bytes) {
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
   fileLabel.innerHTML = file ? `${escapeHtml(file.name)} <span class="file-size">· ${formatBytes(file.size)}</span>` : 'Drop a video here or <u>browse files</u>';
-  startButton.disabled = !file;
+  startButton.disabled = !file || !ready;
   setError('');
 });
 
 document.querySelectorAll('input[name="voice_preset"]').forEach((radio) => {
   radio.addEventListener('change', () => {
     document.querySelectorAll('[data-preset-card]').forEach((card) => card.classList.remove('selected'));
+    $('#review-option').classList.toggle('hidden', radio.value !== 'natural');
+    $('#review-option input').disabled = radio.value !== 'natural';
     radio.closest('[data-preset-card]')?.classList.add('selected');
   });
 });
@@ -71,7 +72,12 @@ async function fetchJson(url, options = {}) {
 async function refreshHealth() {
   try {
     const health = await fetchJson('/api/health');
-    if (health.engine_ready) {
+    ready = health.engine_ready;
+    for (const input of document.querySelectorAll('input[name="voice_preset"]:not([value="natural"])')) {
+      input.disabled = !health.cloning_ready;
+    }
+    if (health.cloning_ready) $('#clone-note').textContent = 'Experimental cloning. Use only with the speaker’s permission.';
+    if (ready) {
       enginePill.classList.add('ready');
       enginePill.classList.remove('error');
       engineLabel.textContent = `Engine ready · ${health.engine_version}`;
@@ -82,8 +88,6 @@ async function refreshHealth() {
       engineLabel.textContent = 'Engine setup needed';
       setupCard.classList.remove('hidden');
       startButton.disabled = true;
-      const setup = health.setup || {};
-      if (setup.status === 'failed') showSetupFailure(setup.error);
     }
   } catch (error) {
     enginePill.classList.add('error');
@@ -91,46 +95,48 @@ async function refreshHealth() {
   }
 }
 
-setupButton.addEventListener('click', async () => {
-  setupButton.disabled = true;
-  setupButton.textContent = 'Starting…';
-  setupProgressWrap.classList.remove('hidden');
+async function openReview(id) {
+  if (review.dataset.job === id) return;
+  review.dataset.job = id;
   try {
-    await fetchJson('/api/setup', {method: 'POST'});
-    setupTimer = window.setInterval(refreshSetup, 1200);
-    await refreshSetup();
+    const rows = await fetchJson(`/api/jobs/${id}/review`);
+    if (currentJobId !== id || review.dataset.job !== id) return;
+    const list = $('#review-lines');
+    list.replaceChildren();
+    for (const [start, end, original, translation] of rows) {
+      const label = document.createElement('label');
+      label.textContent = `${start.toFixed(1)}s · ${original}`;
+      const input = document.createElement('textarea');
+      input.value = translation;
+      input.required = true;
+      input.maxLength = 2000;
+      label.append(input);
+      list.append(label);
+    }
+    $('#review-error').textContent = '';
+    review.classList.remove('hidden');
   } catch (error) {
-    showSetupFailure(error.message);
+    delete review.dataset.job;
+    $('#job-message').textContent = error.message;
+  }
+}
+
+review.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = review.querySelector('button');
+  button.disabled = true;
+  try {
+    const texts = Array.from(review.querySelectorAll('textarea'), node => node.value);
+    await fetchJson(`/api/jobs/${currentJobId}/resume`, {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(texts)
+    });
+    review.classList.add('hidden');
+  } catch (error) {
+    $('#review-error').textContent = error.message;
+  } finally {
+    button.disabled = false;
   }
 });
-
-async function refreshSetup() {
-  try {
-    const setup = await fetchJson('/api/setup/status');
-    $('#setup-progress').style.width = `${setup.progress || 0}%`;
-    $('#setup-progress-label').textContent = setup.message || 'Preparing…';
-    if (setup.status === 'ready') {
-      window.clearInterval(setupTimer);
-      setupButton.classList.add('hidden');
-      $('#setup-title').textContent = 'Engine installed';
-      $('#setup-message').textContent = 'The local dubbing engine is ready.';
-      await refreshHealth();
-    } else if (setup.status === 'failed') {
-      window.clearInterval(setupTimer);
-      showSetupFailure(setup.error || 'Unknown setup error.');
-    }
-  } catch (error) {
-    showSetupFailure(error.message);
-  }
-}
-
-function showSetupFailure(message) {
-  setupButton.disabled = false;
-  setupButton.textContent = 'Retry setup';
-  $('#setup-title').textContent = 'Engine setup failed';
-  $('#setup-message').textContent = message || 'Retry the setup or see README.md for the manual engine path.';
-  setupProgressWrap.classList.add('hidden');
-}
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -152,8 +158,9 @@ form.addEventListener('submit', async (event) => {
     resultCard.classList.add('hidden');
     $('#job-error').classList.add('hidden');
     cancelButton.classList.remove('hidden');
-    await pollJob();
+    $('#new-job-button').classList.add('hidden');
     pollTimer = window.setInterval(pollJob, 1500);
+    await pollJob();
   } catch (error) {
     setError(error.message);
     startButton.disabled = false;
@@ -178,12 +185,17 @@ async function pollJob() {
 }
 
 function renderJob(job) {
+  if (job.stage === 'review') openReview(job.id);
+  else {
+    delete review.dataset.job;
+    review.classList.add('hidden');
+  }
   $('#job-title').textContent = job.status === 'complete' ? 'Your Turkish video is ready' : job.status === 'failed' ? 'The job needs attention' : job.status === 'cancelled' ? 'Job cancelled' : 'Preparing your dub';
   $('#job-message').textContent = job.message || 'Processing locally…';
   $('#job-progress').style.width = `${job.progress || 0}%`;
   document.querySelectorAll('[data-stage]').forEach((element) => {
     element.classList.toggle('active', element.dataset.stage === job.stage);
-    const order = ['transcribing', 'translating', 'synthesizing', 'rendering'];
+    const order = ['separating', 'transcribing', 'translating', 'review', 'synthesizing', 'rendering'];
     element.classList.toggle('done', order.indexOf(element.dataset.stage) < order.indexOf(job.stage) || job.status === 'complete');
   });
   const warnings = $('#warning-list');
@@ -223,6 +235,7 @@ cancelButton.addEventListener('click', async () => {
 });
 
 $('#new-job-button').addEventListener('click', () => {
+  window.clearInterval(pollTimer);
   currentJobId = null;
   localStorage.removeItem('turkishDubJobId');
   fileInput.value = '';

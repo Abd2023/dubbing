@@ -1,57 +1,38 @@
 # Turkish Dub Studio
 
-A Windows-only local browser app for English-to-Turkish video dubbing. The app binds to `127.0.0.1:8765`; it does not accept remote clients or upload video files to a cloud service. The Natural Turkish preset uses Microsoft Edge TTS online and sends Turkish text to Microsoft. Microsoft Translator receives transcript text. The Balanced and Closer presets use the local Chatterbox channel supplied by pyVideoTrans.
+A Windows browser app for dubbing English video into Turkish. **Natural Turkish** is the tested path. It uses Faster-Whisper locally, Microsoft translation and the Emel voice, and FFmpeg for the final mix. One job runs at a time.
 
-The launcher requires Python 3.10 or newer and FFmpeg/FFprobe on `PATH`. The engine bundle includes native CPython 3.10 dependencies, so setup also installs a matching portable Python 3.10 runtime under the ignored `runtime/` folder and runs the CLI locally with those dependencies.
+## Run on Windows
 
-## Run
+1. Install 64-bit Python 3.13 and FFmpeg with ffprobe. Make sure all three commands work in a new terminal. The launcher can also use an existing runtime/pyvideotrans/ffmpeg directory if FFmpeg is missing.
+2. Double-click **start.bat**. The launcher creates a virtual environment and installs requirements on first use. Keep the terminal open. Visit http://127.0.0.1:8765 if the browser does not open. Use start.bat --no-browser for a terminal-only launch.
+3. Choose a video with English audio and select **Natural Turkish**. Enable **Review Turkish before dubbing** to edit the translation. Leave subtitles checked to get both a toggleable MP4 track and an SRT file.
+4. Start dubbing. The first run may download models from Hugging Face. When reviewing, check tone, names and numbers. Shorten translations that take too long to read in their time window. Click **Generate Turkish speech** to continue.
+5. Download the result or find it in %USERPROFILE%\Videos\TurkishDubs. Set TURKISH_DUB_OUTPUT_DIR before launching to change this folder.
 
-1. Double-click `start.bat`.
-2. On the first run, choose **Install engine**. It downloads the official Windows pyVideoTrans v4.20 full package (about 3 GB) and matching CLI source into the ignored `runtime/` folder.
-3. Wait for its first-use speech and TTS model downloads to complete during the first job.
-4. Choose a video and voice preset, then select **Make my Turkish video**.
+**Privacy** — Microsoft receives the English transcript for translation and Turkish text for speech. The app keeps source video, audio, intermediate files and results local. Internet access is required. External services can change or throttle requests.
 
-Output videos and subtitle sidecars are saved under `%USERPROFILE%\Videos\TurkishDubs`. Set `TURKISH_DUB_OUTPUT_DIR` before launch to use a different output folder.
+## How it works
 
-## Presets and limitations
+FastAPI reserves a single job slot and launches a cancellable Python worker. Natural Turkish runs independently of the pyVideoTrans desktop bundle.
 
-- **Natural Turkish:** Microsoft Edge TTS (`tr-TR-EmelNeural`), no voice cloning.
-- **Balanced:** pyVideoTrans local Chatterbox multilingual TTS using up to 5 seconds of diarized source speech for each speaker.
-- **Closer to original:** the same local clone path using up to 10 seconds for each speaker. This is an audio-reference preset, not a measured similarity score.
+- Spleeter via sherpa-onnx extracts the background in chunks. If separation fails the app reports a warning and delivers speech only. Some original speech can bleed into the background.
+- Faster-Whisper reads the original soundtrack. The GPU path uses turbo and can reuse the existing local model and CUDA libraries. The CPU path uses small.en with int8. Set DUB_DEVICE=cpu to force CPU operation. A GPU needs compatible CUDA libraries. Driver detection alone does not guarantee acceleration.
+- Microsoft translates batches of timed segments. Optional review pauses the worker until the local API receives one corrected line per segment. A paused job occupies the single slot. Refreshing the page restores it while the server runs.
+- Edge TTS generates one Turkish voice. FFmpeg speeds up long lines to fit before the next segment, mixes the background and writes H.264/AAC. This aligns speech to cues and does not change lip movement.
+- The app verifies the output streams and adds Turkish soft subtitles when requested.
 
-Voice cloning can inherit an English accent when speaking Turkish. Speaker diarization and short reference clips can be imperfect. Speakers with less than 3 seconds of usable speech, or without diarization labels, fall back to a Turkish preset voice when a line reference cannot be prepared. The app enables diarization, vocal/background separation, GPU use when NVIDIA is present, and soft Turkish subtitles by default.
+**Cloning is experimental.** Balanced and Closer depend on the separate legacy pyVideoTrans/Chatterbox runtime. The UI disables them when key modules are missing. A fresh installation supports Natural Turkish. The legacy setup API alone cannot guarantee working cloning. Use only voices you have permission to clone.
 
-## Engine setup and logs
+## Troubleshooting
 
-Engine download and extraction progress are shown in the app. If setup fails, retry from the page; the partially downloaded archive is retained for retry when valid. Job logs are available at `/api/jobs/{id}/logs` while the app is running. The app processes one job at a time and keeps its temporary files under `data/jobs/`.
+- Keep at least 5 GB free plus space for uploads, models, intermediate audio and exports. The upload limit is 8 GB. Long videos can require much more temporary storage.
+- Job state is in memory. Restarting the server loses the job list. Finished exports remain on disk. Temporary files including transcripts remain under data/jobs until you remove them after processing.
+- Check GET /api/health and GET /api/jobs/{id}/logs for diagnostics. For a GPU failure try setting DUB_DEVICE=cpu before running start.bat. For translation or speech failures, check connectivity to Microsoft.
+- To run tests after setup, use the following command from the project root.
 
-See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the current implementation status, known runtime issues, and the next verification steps.
+~~~powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+~~~
 
-The engine is distributed under its own license. Review the upstream notices before redistributing the runtime package: [pyVideoTrans releases](https://github.com/jianchang512/pyvideotrans/releases).
-
-## Local endpoints
-
-- `GET /api/health`
-- `POST /api/setup`, `GET /api/setup/status`
-- `POST /api/jobs` multipart form: `file`, `voice_preset` (`natural`, `balanced`, `closer`), `include_subtitles`
-- `GET /api/jobs/{id}`
-- `POST /api/jobs/{id}/cancel`
-- `GET /api/jobs/{id}/result?kind=video|subtitle`
-- `GET /api/jobs/{id}/logs`
-
-## Development
-
-```powershell
-python -m pip install -r requirements.txt
-python app.py
-```
-
-Open `http://127.0.0.1:8765/`.
-
-Run the local API and media pipeline checks with:
-
-```powershell
-python -m unittest discover -s tests -v
-```
-
-The tests use generated sample media and a fake engine process for the API round trip. They verify upload validation, cancellation, subtitle handling, and the H.264/AAC delivery format without downloading speech models.
+See [project status](PROJECT_STATUS.md) for the manual verification and next steps.

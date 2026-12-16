@@ -1,30 +1,29 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-
-where python >nul 2>nul
-if errorlevel 1 (
-  echo Python 3.10 or newer is required and must be on PATH.
-  pause
-  exit /b 1
+where ffmpeg >nul 2>nul || set "PATH=%CD%\runtime\pyvideotrans\ffmpeg;%PATH%"
+where ffmpeg >nul 2>nul || goto media
+where ffprobe >nul 2>nul || goto media
+set "PY=.venv\Scripts\python.exe"
+if not exist "%PY%" (
+  python -c "import sys; sys.exit(sys.version_info < (3, 11))" || goto missing
+  python -m venv .venv || goto failed
 )
-
-python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)"
+"%PY%" -c "from pathlib import Path; import sys; p=Path('.venv/installed.txt'); sys.exit(not p.exists() or p.read_bytes()!=Path('requirements.txt').read_bytes())"
 if errorlevel 1 (
-  echo Python 3.10 or newer is required. Update Python, then run this launcher again.
-  pause
-  exit /b 1
+  "%PY%" -m pip install -r requirements.txt || goto failed
+  copy /y requirements.txt .venv\installed.txt >nul
 )
-
-python -c "import fastapi, uvicorn, multipart" >nul 2>nul
-if errorlevel 1 (
-  echo Installing the Dubbing Studio requirements...
-  python -m pip install -r requirements.txt
-  if errorlevel 1 (
-    echo Requirement installation failed.
-    pause
-    exit /b 1
-  )
-)
-
-start "Turkish Dub Studio" /min python app.py --open-browser
+set "OPEN=--open-browser"
+if /i "%~1"=="--no-browser" set "OPEN="
+"%PY%" app.py %OPEN% || goto failed
+exit /b 0
+:missing
+echo Install 64-bit Python 3.11 to 3.13 on PATH. Python 3.13 is recommended.
+goto failed
+:media
+echo Install FFmpeg including ffprobe on PATH.
+:failed
+echo Studio could not start. Check the message above.
+pause
+exit /b 1
