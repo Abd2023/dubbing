@@ -15,11 +15,12 @@
         <h1>Turkish Dub Studio</h1>
       </div>
       <div class="engine-pill" id="engine-pill"><span class="status-dot"></span><span id="engine-label">Checking engine…</span></div>
+      <button class="text-button" type="button" id="stop-studio">Stop Studio</button>
     </header>
 
     <section class="privacy-note">
       <span class="privacy-icon" aria-hidden="true">▣</span>
-      <p><strong>Your video stays on this PC.</strong> Free translation and Natural Turkish speech send text to Microsoft online. The first job downloads any missing speech models.</p>
+      <p><strong>Your video stays on this PC.</strong> Translation and Natural Turkish speech send text to Microsoft. Cloning runs locally. The first job downloads any missing speech models.</p>
     </section>
 
     <section class="setup-card hidden" id="setup-card" aria-live="polite">
@@ -72,7 +73,7 @@
               <span class="preset-tag">MORE REFERENCE</span>
             </label>
           </div>
-          <p class="hint" id="clone-note">Experimental cloning requires a compatible local pyVideoTrans and Chatterbox installation.</p>
+          <p class="hint" id="clone-note">Cloning unavailable. Run setup-cloning.bat with an NVIDIA GPU, then refresh.</p>
         </section>
 
         <section class="section-block output-section">
@@ -83,7 +84,7 @@
           <label class="check-row" id="review-option">
             <input type="checkbox" name="review" value="true">
             <span class="custom-check" aria-hidden="true">✓</span>
-            <span><strong>Review Turkish before dubbing</strong><small>Edit the translation, names and pronunciation before generating speech.</small></span>
+            <span><strong>Review Turkish before dubbing</strong><small id="review-help">Edit the Turkish script before generating speech.</small></span>
           </label>
           <label class="check-row">
             <input type="checkbox" name="include_subtitles" id="include-subtitles" checked>
@@ -131,7 +132,7 @@
       </div>
     </section>
 
-    <footer><span>Runs on your PC</span><span class="footer-dot">·</span><span>Windows 11</span><span class="footer-dot">·</span><span>English → Turkish</span></footer>
+    <footer><span>Closing the last Studio tab stops the server and cancels active jobs.</span><span class="footer-dot">·</span><span>Windows 11</span><span class="footer-dot">·</span><span>English → Turkish</span></footer>
   </main>
   <script src="/static/app.js" defer></script>
 </body>

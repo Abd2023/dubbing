@@ -7,7 +7,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from unittest.mock import PropertyMock, patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -75,17 +75,12 @@ class ApiTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(generated.returncode, 0, generated.stderr)
-            fake_engine = root / "fake-engine"
-            fake_engine.mkdir()
-            cli_path = fake_engine / "cli.exe"
             data_dir = root / "jobs"
             output_dir = root / "TurkishDubs"
             pipeline_finished = threading.Event()
 
-            def fake_build(**kwargs):
-                return [str(cli_path), "--output-dir", str(kwargs["output_dir"])]
-
             def fake_run(command, cwd, cancel_event, on_line, env=None):
+                self.assertEqual(command[command.index("--preset") + 1], "natural")
                 job_output = Path(command[command.index("--output-dir") + 1])
                 job_output.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, job_output / "sample_tr.mp4")
@@ -99,11 +94,7 @@ class ApiTests(unittest.TestCase):
             with (
                 patch.object(dubbing_app, "DATA_DIR", data_dir),
                 patch.object(dubbing_app, "OUTPUT_DIR", output_dir),
-                patch.object(dubbing_app, "build_pipeline_command", side_effect=fake_build),
                 patch.object(dubbing_app, "run_pipeline", side_effect=fake_run),
-                patch.object(type(dubbing_app.engine), "cli_path", new_callable=PropertyMock, return_value=cli_path),
-                patch.object(type(dubbing_app.engine), "installation_ready", new_callable=PropertyMock, return_value=True),
-                patch.object(type(dubbing_app.engine), "cuda_available", new_callable=PropertyMock, return_value=False),
             ):
                 with source.open("rb") as video:
                     response = self.client.post(

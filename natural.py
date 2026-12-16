@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import asyncio
 import hashlib
 import json
@@ -50,7 +51,7 @@ def model_file(name):
     return str(path)
 
 
-def separate(source, folder):
+def separate(source, folder, keep_vocals=False):
     import sherpa_onnx as so
     config = so.OfflineSourceSeparationConfig(model=so.OfflineSourceSeparationModelConfig(
         spleeter=so.OfflineSourceSeparationSpleeterModelConfig(
@@ -60,11 +61,17 @@ def separate(source, folder):
     pcm = folder / "original.pcm"
     ffmpeg("-i", source, "-vn", "-ac", 2, "-ar", 44100, "-f", "f32le", pcm)
     background = folder / "background.wav"
-    with pcm.open("rb") as stream, wave.open(str(background), "wb") as out:
+    with ExitStack() as stack, pcm.open("rb") as stream, wave.open(str(background), "wb") as out:
         out.setparams((2, 2, 44100, 0, "NONE", ""))
+        if keep_vocals:
+            vocals = stack.enter_context(wave.open(str(folder / "vocals.wav"), "wb"))
+            vocals.setparams(out.getparams())
         while block := stream.read(44100 * 8 * 60):
             stereo = np.frombuffer(block, np.float32).reshape(-1, 2)
             result = separator.process(sample_rate=44100, samples=stereo.T.copy())
+            if keep_vocals:
+                voice = np.asarray(result.stems[0].data).T[:len(stereo)]
+                vocals.writeframes((np.clip(voice, -1, 1) * 32767).astype("<i2").tobytes())
             music = np.asarray(result.stems[1].data).T[:len(stereo)]
             out.writeframes((np.clip(music, -1, 1) * 32767).astype("<i2").tobytes())
     pcm.unlink()
@@ -152,21 +159,26 @@ def fit(samples, space):
     return np.frombuffer(audio, "<i2")[:space]
 
 
-async def synthesize(lines, folder, duration):
+async def synthesize(lines, folder, duration, cloned=False):
     total = round(duration * RATE)
     subtitles = []
     with wave.open(str(folder / "speech.wav"), "wb") as out:
         out.setparams((1, 2, RATE, 0, "NONE", ""))
         for i, (start, end, _, text) in enumerate(lines):
-            progress("synthesizing", 40 + int(40*i/len(lines)), f"Generating Turkish speech {i+1} of {len(lines)}…")
+            if not cloned:
+                progress("synthesizing", 40 + int(40*i/len(lines)), f"Generating Turkish speech {i+1} of {len(lines)}…")
             begin = max(out.tell(), round(start * RATE))
             stop = min(total, round(lines[i+1][0] * RATE) if i+1 < len(lines) else total)
             if stop <= begin:
                 raise ValueError("Overlapping transcript timestamps. Try a clip with clearer speech.")
-            if i % 3 == 0:
-                batch = await asyncio.gather(*(speak(row[3], folder / f"line-{j}.mp3")
-                                               for j, row in enumerate(lines[i:i+3])))
-            samples = batch[i % 3]
+            if cloned:
+                with wave.open(str(folder / f"clone-{i}.wav")) as clip:
+                    samples = np.frombuffer(clip.readframes(clip.getnframes()), "<i2")
+            else:
+                if i % 3 == 0:
+                    batch = await asyncio.gather(*(speak(row[3], folder / f"line-{j}.mp3")
+                                                   for j, row in enumerate(lines[i:i+3])))
+                samples = batch[i % 3]
             out.writeframes(bytes(2 * (begin - out.tell())))
             out.writeframes(fit(samples, stop-begin).tobytes())
             finish = min(stop/RATE, max(end, out.tell()/RATE))
@@ -180,15 +192,19 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--review", action="store_true")
+    parser.add_argument("--preset", choices=["natural", "closer", "balanced"], default="natural")
     args = parser.parse_args()
+    cloned = args.preset != "natural"
     source, folder = args.source, args.output_dir
     folder.mkdir(exist_ok=True, parents=True)
     duration = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                                               "-of", "csv=p=0", source]))
     progress("separating", 6, "Separating music and effects…")
     try:
-        background = separate(source, folder)
+        background = separate(source, folder, cloned)
     except Exception as exc:
+        if cloned:
+            raise RuntimeError(f"Cloning needs isolated speech. Separation failed: {exc}") from exc
         print(f"WARNING|Background separation failed ({type(exc).__name__}). Using Turkish speech only.", flush=True)
         background = None
     lines = transcribe(source)
@@ -202,7 +218,16 @@ def main():
             time.sleep(0.4)
         for line, text in zip(lines, json.loads(approved.read_text(encoding="utf-8")), strict=True):
             line[3] = text
-    asyncio.run(synthesize(lines, folder, duration))
+    if cloned:
+        import cloning
+        labels_file = folder / "speakers.json"
+        labels = json.loads(labels_file.read_text()) if labels_file.exists() else ["1"] * len(lines)
+        script = [row + [speaker] for row, speaker in zip(lines, labels, strict=True)]
+        (folder / "clone.json").write_text(json.dumps(script), encoding="utf-8")
+        progress("synthesizing", 39, "Starting the CUDA voice model…")
+        cloning.run(folder, args.preset)
+        progress("synthesizing", 81, "Aligning cloned speech with the video…")
+    asyncio.run(synthesize(lines, folder, duration, cloned))
     render(source, folder, background)
 
 
@@ -223,6 +248,9 @@ def render(source, folder, background):
 if __name__ == "__main__":
     try:
         main()
+    except subprocess.CalledProcessError:
+        print("ERROR|Voice worker stopped. See the previous error in the job log.", flush=True)
+        sys.exit(1)
     except Exception as error:
         print(f"ERROR|{error}", flush=True)
         sys.exit(1)

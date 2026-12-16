@@ -35,8 +35,7 @@ fileInput.addEventListener('change', () => {
 document.querySelectorAll('input[name="voice_preset"]').forEach((radio) => {
   radio.addEventListener('change', () => {
     document.querySelectorAll('[data-preset-card]').forEach((card) => card.classList.remove('selected'));
-    $('#review-option').classList.toggle('hidden', radio.value !== 'natural');
-    $('#review-option input').disabled = radio.value !== 'natural';
+    $('#review-help').textContent = radio.value === 'natural' ? 'Edit the Turkish script before generating speech.' : 'Assign speaker numbers and edit Turkish. Without review, all lines use one narrator.';
     radio.closest('[data-preset-card]')?.classList.add('selected');
   });
 });
@@ -76,7 +75,7 @@ async function refreshHealth() {
     for (const input of document.querySelectorAll('input[name="voice_preset"]:not([value="natural"])')) {
       input.disabled = !health.cloning_ready;
     }
-    if (health.cloning_ready) $('#clone-note').textContent = 'Experimental cloning. Use only with the speaker’s permission.';
+    if (health.cloning_ready) $('#clone-note').textContent = 'Use only with permission. For multiple speakers, enable review and assign each speaker a number. Each needs 3 seconds of speech.';
     if (ready) {
       enginePill.classList.add('ready');
       enginePill.classList.remove('error');
@@ -95,7 +94,7 @@ async function refreshHealth() {
   }
 }
 
-async function openReview(id) {
+async function openReview(id, preset) {
   if (review.dataset.job === id) return;
   review.dataset.job = id;
   try {
@@ -110,6 +109,16 @@ async function openReview(id) {
       input.value = translation;
       input.required = true;
       input.maxLength = 2000;
+      if (preset !== 'natural') {
+        const speaker = document.createElement('input');
+        speaker.type = 'number';
+        speaker.min = 1;
+        speaker.max = 99;
+        speaker.value = 1;
+        speaker.required = true;
+        speaker.setAttribute('aria-label', 'Speaker number');
+        label.append(' · Speaker ', speaker);
+      }
       label.append(input);
       list.append(label);
     }
@@ -127,7 +136,8 @@ review.addEventListener('submit', async event => {
   button.disabled = true;
   try {
     const texts = Array.from(review.querySelectorAll('textarea'), node => node.value);
-    await fetchJson(`/api/jobs/${currentJobId}/resume`, {
+    const speakers = Array.from(review.querySelectorAll('input'), node => node.value).join(',');
+    await fetchJson(`/api/jobs/${currentJobId}/resume?speakers=${speakers}`, {
       method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(texts)
     });
     review.classList.add('hidden');
@@ -185,7 +195,7 @@ async function pollJob() {
 }
 
 function renderJob(job) {
-  if (job.stage === 'review') openReview(job.id);
+  if (job.stage === 'review') openReview(job.id, job.voice_preset);
   else {
     delete review.dataset.job;
     review.classList.add('hidden');
@@ -264,3 +274,32 @@ async function restoreJob() {
 
 refreshHealth();
 restoreJob();
+
+// Each page has its own ID so closing one of several tabs leaves the others running.
+const tabId = crypto.randomUUID();
+function notifyStudio(leaving = false) {
+  return fetch(`/api/session/${tabId}?leaving=${leaving}`, {
+    method: 'POST', keepalive: true, headers: {'X-Studio-Action': 'session'}
+  }).catch(() => {});
+}
+let heartbeat;
+window.addEventListener('pageshow', () => {
+  notifyStudio();
+  heartbeat = window.setInterval(() => notifyStudio(), 20000);
+});
+window.addEventListener('pagehide', () => {
+  window.clearInterval(heartbeat);
+  notifyStudio(true);
+});
+$('#stop-studio').addEventListener('click', async () => {
+  if (!window.confirm('Stop Studio and cancel any running job?')) return;
+  try {
+    await fetchJson('/api/shutdown', {method:'POST', headers:{'X-Studio-Action':'stop'}});
+    window.clearInterval(heartbeat);
+    window.clearInterval(pollTimer);
+    localStorage.removeItem('turkishDubJobId');
+    document.querySelector('main').textContent = 'Studio is shutting down. Close this tab. Run start.bat to open Studio again.';
+  } catch (error) {
+    window.alert('Could not contact Studio. Run stop.bat to check the server.');
+  }
+});

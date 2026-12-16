@@ -819,6 +819,15 @@ def run_pipeline(
         creationflags=creationflags,
         env=env,
     )
+    from lifecycle import contain_worker, close_worker
+    job = contain_worker(process)
+    try:
+        return _read_worker(process, cancel_event, on_line)
+    finally:
+        close_worker(job)
+
+
+def _read_worker(process, cancel_event, on_line):
     tail: list[str] = []
     assert process.stdout is not None
     lines: queue.Queue[str | None] = queue.Queue()

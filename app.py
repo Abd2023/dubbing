@@ -7,7 +7,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -19,11 +18,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import uvicorn
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+import cloning
+from lifecycle import StudioSessions
+from fastapi import Request, BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from pipeline import EngineManager, build_pipeline_command, ensure_h264_aac, run_pipeline, validate_video_file
+from pipeline import EngineManager, ensure_h264_aac, run_pipeline, validate_video_file
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
@@ -88,7 +89,7 @@ def _record_engine_line(job_id: str, line: str, stage: str, progress: int, messa
             del lines[:-120]
         if line.startswith("WARNING|"):
             _add_warning(job_id, line[8:])
-        if not line.startswith("STUDIO|") and job["voice_preset"] == "natural":
+        if not line.startswith("STUDIO|"):
             return
         job.update(stage=stage, progress=progress, message=message, updated_at=utc_now())
 
@@ -126,32 +127,20 @@ def _run_job(job_id: str) -> None:
         job["updated_at"] = utc_now()
 
     input_path = Path(job["input_path"])
-    work_dir = Path(job["work_dir"])
     out_dir = Path(job["out_dir"])
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         voice_preset = job["voice_preset"]
         include_subtitles = job["include_subtitles"]
-        if voice_preset == "natural":
-            command = [sys.executable, str(ROOT / "natural.py"), str(input_path), "--output-dir", str(out_dir)]
-            if job.get("review"):
-                command.append("--review")
-            cwd = ROOT
-            env = dict(os.environ, PYTHONIOENCODING="utf-8")
-            libs = engine.engine_dir / "_internal" / "torch" / "lib"
-            if libs.is_dir():
-                env["PATH"] = str(libs) + os.pathsep + env.get("PATH", "")
-        else:
-            if not cloning_ready():
-                raise RuntimeError("Cloning dependencies unavailable. Select Natural Turkish.")
-            command = build_pipeline_command(
-                cli_path=engine.cli_path, input_path=input_path, output_dir=out_dir,
-                voice_preset=voice_preset, include_subtitles=include_subtitles,
-                cuda=engine.cuda_available, python_executable=engine.python_executable,
-                cli_runner_path=engine.cli_runner_path,
-            )
-            env = engine.cli_environment(voice_preset)
-            cwd = engine.engine_root
+        command = [sys.executable, str(ROOT / "natural.py"), str(input_path),
+                   "--output-dir", str(out_dir), "--preset", voice_preset]
+        if job.get("review"):
+            command.append("--review")
+        cwd = ROOT
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        libs = engine.engine_dir / "_internal" / "torch" / "lib"
+        if libs.is_dir():
+            env["PATH"] = str(libs) + os.pathsep + env.get("PATH", "")
         update_job(job_id, stage="starting", progress=3, message="Starting the local dubbing engine…")
         return_code, log_tail = run_pipeline(
             command,
@@ -165,27 +154,10 @@ def _run_job(job_id: str) -> None:
             update_job(job_id, status="cancelled", stage="cancelled", progress=0, message="Job cancelled.")
             return
         if return_code != 0:
-            if voice_preset == "natural":
-                reason = next((line[6:] for line in reversed(log_tail) if line.startswith("ERROR|")), None)
-                raise RuntimeError(reason or f"Worker stopped ({return_code}). Check job logs and try DUB_DEVICE=cpu.")
-            raise RuntimeError(_friendly_engine_error(log_tail, return_code))
-        if voice_preset != "natural":
-            log_text = "\n".join(log_tail).lower()
-            reference_fallbacks = [
-                line.split("speaker=", 1)[1].strip()
-                for line in log_tail
-                if "[dub_studio_reference_fallback]" in line.lower() and "speaker=" in line
-            ]
-            if reference_fallbacks:
-                speakers = ", ".join(dict.fromkeys(reference_fallbacks))
-                _add_warning(
-                    job_id,
-                    f"Used the preset Turkish voice for speaker(s) {speakers} because the reference was under 3 seconds or could not be prepared.",
-                )
-            if any("[dub_studio_diarization_missing]" in line.lower() for line in log_tail):
-                _add_warning(job_id, "Speaker labels were unavailable; cloned references were prepared per transcript line where long enough.")
-            if any(token in log_text for token in ("no reference audio", "no ref audio", "built-in voice", "无参考音频", "内置音色")):
-                _add_warning(job_id, "At least one cloned voice had no usable speaker reference; the engine used its built-in fallback voice.")
+            reason = next((line[6:] for line in reversed(log_tail) if line.startswith("ERROR|")), None)
+            if reason and reason.startswith("Voice worker stopped"):
+                reason = next((line for line in reversed(log_tail) if "Error:" in line), reason)
+            raise RuntimeError(reason or f"Worker stopped ({return_code}). Check job logs.")
 
         video_path, subtitle_path = _find_outputs(out_dir, input_path)
         if not video_path:
@@ -222,7 +194,7 @@ def _run_job(job_id: str) -> None:
             status="complete",
             stage="complete",
             progress=100,
-            message=f"Your Turkish video is ready. Voice preset: {voice_preset.replace('_', ' ').title()} (best-effort; similarity is not scored).",
+            message=f"Your Turkish video is ready. Voice preset: {voice_preset.title()}.",
             result_path=str(destination),
             subtitle_path=str(subtitle_destination) if subtitle_destination else None,
         )
@@ -232,68 +204,6 @@ def _run_job(job_id: str) -> None:
         with jobs_lock:
             if active_job_id == job_id:
                 active_job_id = None
-
-
-def _friendly_engine_error(log_tail: list[str], return_code: int) -> str:
-    log = "\n".join(log_tail[-20:])
-    lowered = log.lower()
-    if "numpy" in lowered and ("ndarray" in lowered or "no module named 'numpy'" in lowered):
-        return "The engine’s NumPy files are incomplete. Choose Install engine on the home page to repair them, then retry the video."
-    if "no module named 'requests'" in lowered:
-        return "The engine’s HTTP packages are incomplete. Choose Install engine on the home page to repair them, then retry the video."
-    if any(f"no module named '{name}'" in lowered for name in ("tenacity", "httpx", "httpcore", "anyio")):
-        return "The engine’s runtime packages are incomplete. Choose Install engine on the home page to repair them, then retry the video."
-    if any(
-        f"no module named '{name}'" in lowered
-        for name in (
-            "pydub",
-            "soundfile",
-            "edge_tts",
-            "srt",
-            "tabulate",
-            "pyrubberband",
-            "attrs",
-            "filelock",
-            "fsspec",
-            "lazy_loader",
-            "einops",
-            "markupsafe",
-            "omegaconf",
-            "rich",
-            "aiohttp",
-            "av",
-            "ctranslate2",
-            "yaml",
-            "soxr",
-            "psutil",
-            "sentencepiece",
-            "pandas",
-            "frozenlist",
-            "multidict",
-            "yarl",
-            "pytorch_lightning",
-            "tomli",
-            "jmespath",
-            "pyarrow",
-        )
-    ):
-        return "The engine’s audio and speech packages are incomplete. Choose Install engine on the home page to repair them, then retry the video."
-    if "no module named 'pynvml'" in lowered:
-        return "The engine’s NVIDIA monitoring package is incomplete. Choose Install engine on the home page to repair it, then retry the video."
-    if "pyside6.qtcore" in lowered and ("dll load failed" in lowered or "module could not be found" in lowered):
-        return "The engine’s Qt DLL search path is incomplete. Choose Install engine on the home page to repair it, then retry the video."
-    if "__minimum_python_version__" in lowered or "__maximum_python_version__" in lowered:
-        return "The engine’s Qt support files are incomplete. Choose Install engine on the home page to repair them, then retry the video."
-    if "edge" in lowered and ("403" in lowered or "429" in lowered or "rate" in lowered):
-        return "Microsoft speech service rejected or rate-limited the request. Wait a little and retry, or choose a local voice preset."
-    if "cuda out of memory" in lowered or "out of memory" in lowered:
-        return "The GPU ran out of memory. Close other GPU-heavy apps and retry with Natural Turkish or a smaller recognition model."
-    if "no speech" in lowered or "not detect" in lowered:
-        return "No English speech was detected. Check the input audio and try another video."
-    if any(token in lowered for token in ("translation", "translate")) and any(token in lowered for token in ("network", "connection", "timeout", "http", "403", "429")):
-        return "Translation could not reach Microsoft's free text translation service. Check your internet connection and retry. The video itself remains local."
-    tail = "\n".join(log_tail[-8:]) or f"Engine exited with code {return_code}."
-    return f"The engine exited with code {return_code}.\n{tail}"
 
 
 def _install_engine() -> None:
@@ -307,9 +217,39 @@ def _install_engine() -> None:
         _set_setup(status="failed", progress=0, message="Engine setup failed.", error=str(exc))
 
 
+sessions = StudioSessions()
+server: uvicorn.Server | None = None
+
+
+def stop_studio():
+    with jobs_lock:
+        for job in jobs.values():
+            if job["status"] in {"processing", "queued"}:
+                job["cancel_event"].set()
+    if server:
+        server.should_exit = True
+
+
+async def watch_tabs():
+    while True:
+        await asyncio.sleep(1)
+        if sessions.expired():
+            stop_studio()
+            return
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    yield
+    watcher = asyncio.create_task(watch_tabs())
+    try:
+        yield
+    finally:
+        watcher.cancel()
+        stop_studio()
+        for _ in range(40):
+            if active_job_id is None:
+                break
+            await asyncio.sleep(0.1)
 
 
 app = FastAPI(title="Turkish Dub Studio", version="0.1.0", lifespan=lifespan)
@@ -342,26 +282,38 @@ def index() -> str:
     return (STATIC / "index.html").read_text(encoding="utf-8")
 
 
-def cloning_ready():
-    internal = engine.engine_dir / "_internal"
-    return engine.installation_ready and all((internal / name / "__init__.py").is_file()
-                                             for name in ("faster_whisper", "chatterbox"))
-
-
 @app.get("/api/health")
 def health() -> dict[str, Any]:
+    has_cloning = cloning.ready()
     return {
         "ok": True,
+        "studio": "Turkish Dub Studio",
         "engine_ready": bool(shutil.which("ffmpeg") and shutil.which("ffprobe") and
                              all(importlib.util.find_spec(m) for m in ("edge_tts", "faster_whisper", "sherpa_onnx", "requests", "numpy"))),
-        "cloning_ready": cloning_ready(),
-        "engine_version": "Natural Turkish",
+        "cloning_ready": has_cloning,
+        "engine_version": "CUDA cloning" if has_cloning else "Natural Turkish",
         "cuda_available": engine.cuda_available,
         "ffmpeg_available": shutil.which("ffmpeg") is not None,
         "ffprobe_available": shutil.which("ffprobe") is not None,
         "setup": dict(setup_state),
         "max_upload_bytes": MAX_UPLOAD_BYTES,
     }
+
+
+@app.post("/api/session/{tab}")
+def tab_state(tab: str, request: Request, leaving: bool = False):
+    if request.headers.get("x-studio-action") != "session" or not re.fullmatch("[a-f0-9-]{36}", tab):
+        raise HTTPException(403, "Invalid studio session.")
+    sessions.notify(tab, leaving)
+    return {"ok": True}
+
+
+@app.post("/api/shutdown")
+def shutdown(request: Request):
+    if request.headers.get("x-studio-action") != "stop":
+        raise HTTPException(403, "Missing studio shutdown action.")
+    stop_studio()
+    return {"status": "stopping"}
 
 
 @app.post("/api/setup")
@@ -390,8 +342,8 @@ async def create_job(
     global active_job_id
     if voice_preset not in PRESETS:
         raise HTTPException(status_code=422, detail="voice_preset must be natural, balanced, or closer.")
-    if voice_preset != "natural" and (review or not cloning_ready()):
-        raise HTTPException(409, "Cloning or review with this preset is unavailable. Select Natural Turkish.")
+    if voice_preset != "natural" and not cloning.ready():
+        raise HTTPException(409, "Cloning needs CUDA and local models. Run setup-cloning.bat.")
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=415, detail="Choose a supported video file: MP4, MOV, MKV, AVI, WEBM, M4V, MPEG, or MPG.")
@@ -477,11 +429,16 @@ def review_lines(job_id: str):
 
 
 @app.post("/api/jobs/{job_id}/resume")
-def resume(job_id: str, texts: list[str]):
+def resume(job_id: str, texts: list[str], speakers: str = ""):
     with jobs_lock:
         folder = review_folder(job_id)
         if len(texts) != len(review_lines(job_id)) or any(not t.strip() or len(t) > 2000 for t in texts):
             raise HTTPException(422, "Provide one Turkish translation per line (1–2000 characters).")
+        if speakers:
+            labels = speakers.split(",")
+            if len(labels) != len(texts) or not all(re.fullmatch(r"[1-9][0-9]?", label) for label in labels):
+                raise HTTPException(422, "Choose a speaker number from 1 to 99 for each line.")
+            (folder / "speakers.json").write_text(json.dumps(labels))
         pending = folder / "approved.tmp"
         pending.write_text(json.dumps([" ".join(t.split()) for t in texts]), encoding="utf-8")
         pending.replace(folder / "approved.json")
@@ -549,6 +506,7 @@ def _open_browser_when_ready(url: str) -> None:
 
 
 def main() -> None:
+    global server
     parser = argparse.ArgumentParser()
     parser.add_argument("--open-browser", action="store_true")
     args = parser.parse_args()
@@ -568,7 +526,9 @@ def main() -> None:
         pass
     if args.open_browser:
         threading.Thread(target=_open_browser_when_ready, args=(url,), daemon=True).start()
-    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info", access_log=False)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8765, access_log=False,
+                                          timeout_graceful_shutdown=3))
+    server.run()
 
 
 if __name__ == "__main__":
