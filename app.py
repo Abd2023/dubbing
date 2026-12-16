@@ -552,8 +552,22 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--open-browser", action="store_true")
     args = parser.parse_args()
+    url = "http://127.0.0.1:8765/"
+    # Double-clicking the launcher again should reopen the current session.
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url + "api/health", timeout=1) as response:
+            state = json.load(response)
+        if isinstance(state, dict) and "cloning_ready" in state and "engine_ready" in state:
+            print(f"Turkish Dub Studio is already running at {url}")
+            if args.open_browser:
+                import webbrowser
+                webbrowser.open(url)
+            return
+    except (OSError, ValueError):
+        pass
     if args.open_browser:
-        threading.Thread(target=_open_browser_when_ready, args=("http://127.0.0.1:8765/",), daemon=True).start()
+        threading.Thread(target=_open_browser_when_ready, args=(url,), daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info", access_log=False)
 
 
